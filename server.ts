@@ -33,6 +33,7 @@ import {
 } from "./src/stadiums_catalog.ts";
 import express from "express";
 import compression from "compression";
+import { enableExpressAsyncErrors, resolveHttpErrorStatus } from "./server_async_errors.ts";
 import fs3 from "fs";
 import path3 from "path";
 import crypto3 from "crypto";
@@ -625,7 +626,7 @@ registerScheduleTgModule(serverCtx);
 registerPublicHelpersModule(serverCtx);
 registerTmUtilsModule(serverCtx);
 
-var app = express();
+var app = enableExpressAsyncErrors(express());
 
 app.disable("x-powered-by");
 const trustProxyHopsRaw = Number.parseInt(process.env.TRUST_PROXY_HOPS || "1", 10);
@@ -2160,7 +2161,8 @@ async function startServer(opts?: { startWorkers?: boolean }) {
     return res.status(404).json({ error: "API route not found" });
   });
   app.use("/api", (err: any, req: any, res: any, _next: any) => {
-    console.error("[/api error]", err);
+    const status = resolveHttpErrorStatus(err);
+    console.error("[/api error]", req?.method, req?.path, status, err);
     stabilityCtrl?.recordIncident({
       severity: "error",
       source: "backend",
@@ -2168,10 +2170,10 @@ async function startServer(opts?: { startWorkers?: boolean }) {
       title: `Ошибка обработчика ${req?.method || "API"} ${req?.path || ""}`,
       message: err?.message || "Внутренняя ошибка сервера",
       endpoint: `${req?.method || ""} ${req?.path || ""}`.trim(),
-      details: { status: Number(err?.status) || 500, stack: err?.stack ? String(err.stack).slice(0, 400) : "" },
+      details: { status, stack: err?.stack ? String(err.stack).slice(0, 400) : "" },
     });
     if (res.headersSent) return;
-    return res.status(Number(err?.status) || 500).json({ error: err?.message || "Внутренняя ошибка сервера" });
+    return res.status(status).json({ error: err?.message || "Внутренняя ошибка сервера" });
   });
 
   if (isProd) {
@@ -2242,6 +2244,24 @@ async function startServer(opts?: { startWorkers?: boolean }) {
       });
     }
   }
+  app.use((err: any, req: any, res: any, _next: any) => {
+    const status = resolveHttpErrorStatus(err);
+    console.error("[express error]", req?.method, req?.originalUrl || req?.path, status, err);
+    stabilityCtrl?.recordIncident({
+      severity: "error",
+      source: "backend",
+      category: "express_error",
+      title: `Ошибка обработчика ${req?.method || "HTTP"} ${req?.path || ""}`,
+      message: err?.message || "Внутренняя ошибка сервера",
+      endpoint: `${req?.method || ""} ${req?.path || ""}`.trim(),
+      details: { status, stack: err?.stack ? String(err.stack).slice(0, 400) : "" },
+    });
+    if (res.headersSent) return;
+    if (String(req?.path || "").startsWith("/api")) {
+      return res.status(status).json({ error: err?.message || "Внутренняя ошибка сервера" });
+    }
+    return res.status(status).type("text/plain; charset=utf-8").send("Внутренняя ошибка сервера");
+  });
   const httpServer = app.listen(PORT, "0.0.0.0", () => {
     console.log(`\u0412\u0438\u0440\u0442 \u0420\u041F\u041B \u0437\u0430\u043F\u0443\u0449\u0435\u043D: http://localhost:${PORT}`);
     console.log(`Код администратора: ${process.env.ADMIN_CODE ? "[настроен через ADMIN_CODE]" : "[задан в хранилище настроек]"}`);
